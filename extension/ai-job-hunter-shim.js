@@ -214,7 +214,7 @@
     script: {
       name: "AI智能投递助手",
       namespace: "https://github.com/yangfeng20",
-      version: "26.10.4",
+      version: "26.12.1",
       grant: ["GM_addStyle", "GM_getValue", "GM_setValue", "GM_deleteValue", "GM_listValues",
               "GM_addValueChangeListener", "GM_xmlhttpRequest", "GM_notification", "unsafeWindow"]
     }

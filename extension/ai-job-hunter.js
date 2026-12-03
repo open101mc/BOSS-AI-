@@ -1,7 +1,7 @@
 /* ===================================================================
  * AI智能投递助手 · 主体脚本（由 AI工作猎手.local.user.js 自动生成）
  * 运行环境：扩展页面主世界（MAIN world）；GM_* 接口由 ai-job-hunter-shim.js 提供。
- * 版本：26.10.4
+ * 版本：26.12.1
  * =================================================================== */
 /*__R24_LIBS_START__*/
 /*__R24_LIB_vue_START__*/
@@ -3663,6 +3663,33 @@ System.register("./__monkey.entry-AXLyDKa3.js", ['vue', 'pinia', 'element-plus',
           loginFail
         };
       }));
+      // [R72] AI坐席状态统一读取：「一直开启」> GM 值 > localStorage > 调用方兜底。
+      //   之前 getLocalUser 只在 user.aiSeatStatus == null 时才读 GM，本地缓存里的旧 0 会一直压住
+      //   GM 里的真实开启状态，导致「开关显示已开、实际不收消息」或刷新后自动变成关闭。
+      function jhSeatStatusRead(fallback) {
+        try {
+          if (typeof GM_getValue === "function" && Number(GM_getValue("local_ai_seat_always_on", 0))) return true;
+        } catch (e) {}
+        try {
+          if (typeof GM_getValue === "function") {
+            const _gm = GM_getValue("local_ai_seat_status", null);
+            if (_gm !== null && _gm !== void 0 && _gm !== "") return !!Number(_gm);
+          }
+        } catch (e) {}
+        try {
+          const _raw = localStorage.getItem("ai-job-user");
+          if (_raw) {
+            const _o = JSON.parse(_raw);
+            if (_o && _o.aiSeatStatus !== null && _o.aiSeatStatus !== void 0 && _o.aiSeatStatus !== "") {
+              return !!Number(_o.aiSeatStatus);
+            }
+          }
+        } catch (e) {}
+        return fallback === void 0 ? null : fallback;
+      }
+      try {
+        if (typeof window !== "undefined") window.__JH_SEAT_STATUS_READ__ = jhSeatStatusRead;
+      } catch (e) {}
       function getLocalUser() {
         let jsonData = localStorage.getItem("ai-job-user");
         if (jsonData === null) {
@@ -3670,22 +3697,42 @@ System.register("./__monkey.entry-AXLyDKa3.js", ['vue', 'pinia', 'element-plus',
         }
         let user = JSON.parse(jsonData);
         try {
-          if (user.aiSeatStatus == null && typeof GM_getValue === "function") {
-            const _seat = GM_getValue("local_ai_seat_status", null);
-            if (_seat != null) {
-              user.aiSeatStatus = _seat ? 1 : 0;
+          if (typeof GM_getValue === "function") {
+            if (Number(GM_getValue("local_ai_seat_always_on", 0))) {
+              user.aiSeatStatus = 1;
+            } else {
+              const _seat = GM_getValue("local_ai_seat_status", null);
+              if (_seat != null && _seat !== "") {
+                user.aiSeatStatus = Number(_seat) ? 1 : 0;
+              }
             }
           }
         } catch (e) {
         }
         // [R42] AI坐席默认关闭：升级后一次性重置为「关闭」，此后完全由开关控制
+        // [R72] 只在 GM 与本地都没有状态时才写入默认 0；已有状态（尤其是已开启）绝不能被迁移覆盖。
         try {
           if (typeof GM_getValue === "function") {
             const _offInit = GM_getValue("local_ai_seat_default_off_v42", null);
             if (_offInit == null) {
-              user.aiSeatStatus = 0;
+              let _hasStatus = false;
+              try {
+                _hasStatus = !!Number(GM_getValue("local_ai_seat_always_on", 0));
+              } catch (eS0) {}
+              try {
+                if (!_hasStatus) {
+                  const _gmSeat = GM_getValue("local_ai_seat_status", null);
+                  _hasStatus = (_gmSeat !== null && _gmSeat !== void 0 && _gmSeat !== "");
+                }
+              } catch (eS1) {}
+              if (!_hasStatus) {
+                _hasStatus = (user.aiSeatStatus !== null && user.aiSeatStatus !== void 0 && user.aiSeatStatus !== "");
+              }
+              if (!_hasStatus) {
+                user.aiSeatStatus = 0;
+                try { GM_setValue("local_ai_seat_status", 0); } catch (eS2) {}
+              }
               try { GM_setValue("local_ai_seat_default_off_v42", 1); } catch (e) {}
-              try { GM_setValue("local_ai_seat_status", 0); } catch (e) {}
               try { localStorage.setItem("ai-job-user", JSON.stringify(user)); } catch (e) {}
             }
           }
@@ -4039,7 +4086,7 @@ function localAiSaveSentMemory() {
   } catch (e) {}
 }
 function localAiNormalizeReply(text) {
-  return String(text == null ? "" : text).replace(/\[[^\]]*\]/g, "").replace(/[\s\u3002\uff0c\uff01\uff1f\u3001,.!?~\uff5e\u2026\uff1b;\uff1a:"'\u201c\u201d\u2018\u2019()\uff08\uff09\[\]\u3010\u3011]/g, "").toLowerCase();
+  return String(text == null ? "" : text).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, "").replace(/\[[^\]]*\]/g, "").replace(/[\s\u3002\uff0c\uff01\uff1f\u3001,.!?~\uff5e\u2026\uff1b;\uff1a:"'\u201c\u201d\u2018\u2019()\uff08\uff09\[\]\u3010\u3011]/g, "").toLowerCase();
 }
 function localAiLongestCommonSub(x, y) {
   if (!x || !y) return 0;
@@ -4103,7 +4150,8 @@ function localAiMarkReplySent(bossId, reply) {
   localAiMemoryLoad();
   const key = String(bossId);
   const list = localAiMemory.sent.get(key) || [];
-  list.push({ text: String(reply == null ? "" : reply).slice(0, 500), t: Date.now() });
+  const clean = String(reply == null ? "" : reply).replace(/\u0000/g, "").trim();
+  list.push({ text: clean.slice(0, 500), t: Date.now() });
   while (list.length > LOCAL_AI_SENT_MAX) list.shift();
   localAiMemory.sent.set(key, list);
   localAiSaveSentMemory();
@@ -8401,7 +8449,7 @@ try {
           } else if (userStore$2.user.preference.csrE && !Tools.isRangeOverlap(pageCompanyScaleRange, jobDetail.brandScaleName)) {
             throw new NotMatchException(jobTitle, jobDetail.brandScaleName, "不满足公司规模范围");
           }
-          let jobDetailExt = await this.obtainBossJobDetailExt(jobDetail);
+          let jobDetailExt = (await this.obtainBossJobDetailExt(jobDetail)) || {};
           try { jobDetail.jhExt = jobDetailExt; } catch (e) {}
           logger$1.debug(`获取工作【${jobTitle}】详情扩展信息用于过滤 `, jobDetail);
           let activeTimeDesc = jobDetailExt.activeTimeDesc;
@@ -8411,24 +8459,26 @@ try {
           }
           let jobContent = jobDetailExt.postDescription;
           let jobContentExclude = userStore$2.user.preference.jce;
-          if (userStore$2.user.preference.jceE && Tools.fuzzyMatch(jobContentExclude, jobContent, false)) {
+          // 详情接口失败时 postDescription 为空：无法确认内容时跳过内容过滤，避免误杀岗位
+          const _jhHasJobContent = !!String(jobContent == null ? "" : jobContent).trim();
+          if (userStore$2.user.preference.jceE && _jhHasJobContent && Tools.fuzzyMatch(jobContentExclude, jobContent, false)) {
             throw new NotMatchException(jobTitle, jobContent, "满足排除工作内容");
           }
           let jobContentInclude = userStore$2.user.preference.jci;
-          if (userStore$2.user.preference.jciE && !Tools.fuzzyMatch(jobContentInclude, jobContent, true)) {
+          if (userStore$2.user.preference.jciE && _jhHasJobContent && !Tools.fuzzyMatch(jobContentInclude, jobContent, true)) {
             throw new NotMatchException(jobTitle, jobContent, "不满足工作内容");
           }
           const _jhBti = userStore$2.user.preference.bti;
           if (userStore$2.user.preference.btiE && Array.isArray(_jhBti) && _jhBti.length) {
-            const _btiText = String(jobDetail.bossTitle || jobDetailExt.bossTitle || jobDetailExt.bossName || "");
-            if (!Tools.fuzzyMatch(_jhBti, _btiText.toLowerCase(), true)) {
+            const _btiText = String(jobDetail.bossTitle || jobDetailExt.bossTitle || jobDetailExt.bossName || "").trim();
+            if (_btiText && !Tools.fuzzyMatch(_jhBti, _btiText.toLowerCase(), true)) {
               throw new NotMatchException(jobTitle, _btiText, "不满足Hr职位");
             }
           }
           const _jhAddr = userStore$2.user.preference.addr;
           if (userStore$2.user.preference.addrE && Array.isArray(_jhAddr) && _jhAddr.length) {
-            const _addrText = [jobDetailExt.address, jobDetail.businessDistrict, jobDetail.areaDistrict, jobDetail.cityName].filter(Boolean).join(" ");
-            if (!Tools.fuzzyMatch(_jhAddr, String(_addrText).toLowerCase(), true)) {
+            const _addrText = [jobDetailExt.address, jobDetail.businessDistrict, jobDetail.areaDistrict, jobDetail.cityName].filter(Boolean).join(" ").trim();
+            if (_addrText && !Tools.fuzzyMatch(_jhAddr, String(_addrText).toLowerCase(), true)) {
               throw new NotMatchException(jobTitle, _addrText, "不满足工作地址");
             }
           }
@@ -8845,21 +8895,36 @@ try {
           return jobDetail;
         }
         async obtainBossJobDetailExt(jobDetail, message = "", retries = 3) {
-          if (retries === 0) {
+          if (retries <= 0) {
             logger$1.warn(`获取工作详情扩展信息异常,用于活跃度过滤以及工作内容过滤; 原因：${message}`);
-            throw new NotMatchException(this.getJobKey(jobDetail), message, "获取工作详情扩展信息异常");
+            return {};
           }
-          let params = `lid=${jobDetail.lid}&securityId=${jobDetail.securityId}&sessionId=`;
+          let lid = String(jobDetail && jobDetail.lid || "").trim();
+          let securityId = String(jobDetail && jobDetail.securityId || "").trim();
+          if (!lid || !securityId) {
+            logger$1.warn(`获取工作详情扩展信息跳过: lid/securityId 缺失 (${this.getJobKey(jobDetail)})`);
+            return {};
+          }
+          let params = `lid=${encodeURIComponent(lid)}&securityId=${encodeURIComponent(securityId)}&sessionId=`;
           try {
             let resp = await axios.get("https://www.zhipin.com/wapi/zpgeek/job/card.json?" + params, { timeout: 5e3 });
-            return resp.data.zpData.jobCard;
+            const jobCard = resp && resp.data && resp.data.zpData && resp.data.zpData.jobCard;
+            if (!jobCard || typeof jobCard !== "object") throw new Error("岗位详情为空");
+            return jobCard;
           } catch (error) {
             logger$1.debug("获取详情页异常正在重试:", error);
-            return this.obtainBossJobDetailExt(jobDetail, error.message, retries - 1);
+            if (retries <= 1) {
+              logger$1.warn(`获取工作详情扩展信息失败，按详情未知继续处理; 原因：${(error && error.message) || message || "未知错误"}`);
+              return {};
+            }
+            await new Promise((resolve) => setTimeout(resolve, 300));
+            return this.obtainBossJobDetailExt(jobDetail, (error && error.message) || "未知错误", retries - 1);
           }
         }
         bossIsActive(activeText) {
-          return !(activeText.includes("月") || activeText.includes("年") || activeText.includes("周"));
+          const text = String(activeText == null ? "" : activeText).trim();
+          if (!text) return true;
+          return !(text.includes("月") || text.includes("年") || text.includes("周"));
         }
         isCommunication(jobCardJson) {
           return (jobCardJson == null ? void 0 : jobCardJson.friendStatus) === 1;
@@ -24472,84 +24537,87 @@ try {
           return n;
         }
         static jhSeatEnqueue(bossId, text, run) {
-          try {
-            if (!_BossOption._jhSeatQ) _BossOption._jhSeatQ = /* @__PURE__ */ new Map();
-            const key = String(bossId);
-            let st = _BossOption._jhSeatQ.get(key);
-            if (!st) {
-              st = { pending: [], running: false, lastSendAt: 0, firstAt: 0 };
-              _BossOption._jhSeatQ.set(key, st);
-            }
-            st.pending.push(String(text == null ? "" : text));
-            // [R71] 记录本批第一条消息的到达时刻：合并窗口不得把回复拖过「AI回复速度」设定值
-            if (!st.firstAt) st.firstAt = Date.now();
-            const kick = () => {
-              if (st.running) return;
-              if (!st.pending.length) return;
-              st.running = true;
-              const _spdCfg = _BossOption.jhSeatSpeedCfg();
-              const gap = Number(_BossOption.JH_SEAT_REPLY_GAP || _spdCfg.gap);
-              (async () => {
-                while (st.pending.length) {
-                  // [R39] 先等一个「收集窗口」：HR 一口气连发多条时把它们合并成一条问题，只回一次
-                  // [R71] 但收集窗口不得超过「AI回复速度」设定：用户设 1 秒就该 1 秒左右回，
-                  //   否则默认合并 2 秒会把实际回复速度顶到 2 秒以上，与设定不符。
-                  const _mergeWant = Math.max(0, Number(_BossOption.JH_SEAT_MERGE_WAIT || _spdCfg.merge));
-                  const _jhSince = st.firstAt ? (Date.now() - st.firstAt) : 0;
-                  const _mergeWait = Math.max(0, Math.min(_mergeWant, gap - _jhSince));
-                  if (_mergeWait > 0) await Tools.sleep(_mergeWait);
-                  const merged = st.pending.join("\n");
-                  st.pending.length = 0;
-                  st.firstAt = 0;
-                  if (!String(merged).trim()) continue;
-                  const wait = st.lastSendAt + gap - Date.now();
-                  if (wait > 0) await Tools.sleep(wait);
-                  try {
-                    await run(merged);
-                  } catch (e) {
-                    try { logger$1.warn("AI坐席回复处理失败", e); } catch (e2) {}
+          // [R72] 队列必须把「真实处理结果」回传给每个等待者：
+          //   旧实现 pending 只存字符串并立刻 Promise.resolve()，上层无法知道 AI/发送是否失败，
+          //   失败也被当成已处理。现在 pending 存 {text, resolve}，批量处理完成后按真实结果 resolve。
+          return new Promise((resolveOuter) => {
+            try {
+              if (!_BossOption._jhSeatQ) _BossOption._jhSeatQ = /* @__PURE__ */ new Map();
+              const key = String(bossId);
+              let st = _BossOption._jhSeatQ.get(key);
+              if (!st) {
+                st = { pending: [], running: false, lastSendAt: 0, firstAt: 0 };
+                _BossOption._jhSeatQ.set(key, st);
+              }
+              st.pending.push({ text: String(text == null ? "" : text), resolve: resolveOuter });
+              // [R71] 记录本批第一条消息的到达时刻：合并窗口不得把回复拖过「AI回复速度」设定值
+              if (!st.firstAt) st.firstAt = Date.now();
+              const kick = () => {
+                if (st.running) return;
+                if (!st.pending.length) return;
+                st.running = true;
+                const _spdCfg = _BossOption.jhSeatSpeedCfg();
+                const gap = Number(_BossOption.JH_SEAT_REPLY_GAP || _spdCfg.gap);
+                (async () => {
+                  while (st.pending.length) {
+                    // [R39] 先等一个「收集窗口」：HR 一口气连发多条时把它们合并成一条问题，只回一次
+                    // [R71] 但收集窗口不得超过「AI回复速度」设定：用户设 1 秒就该 1 秒左右回，
+                    //   否则默认合并 2 秒会把实际回复速度顶到 2 秒以上，与设定不符。
+                    const _mergeWant = Math.max(0, Number(_BossOption.JH_SEAT_MERGE_WAIT || _spdCfg.merge));
+                    const _jhSince = st.firstAt ? (Date.now() - st.firstAt) : 0;
+                    const _mergeWait = Math.max(0, Math.min(_mergeWant, gap - _jhSince));
+                    if (_mergeWait > 0) await Tools.sleep(_mergeWait);
+                    const batch = st.pending.splice(0);
+                    st.firstAt = 0;
+                    const merged = batch.map(function (x) { return x.text; }).join("\n");
+                    if (!String(merged).trim()) {
+                      batch.forEach(function (x) { try { x.resolve({ ok: false, reason: "empty" }); } catch (eR) {} });
+                      continue;
+                    }
+                    const wait = st.lastSendAt + gap - Date.now();
+                    if (wait > 0) await Tools.sleep(wait);
+                    let result;
+                    try {
+                      result = await run(merged);
+                    } catch (e) {
+                      result = { ok: false, error: e };
+                      try { logger$1.warn("AI坐席回复处理失败", e); } catch (e2) {}
+                    }
+                    if (!result || typeof result !== "object") result = { ok: true };
+                    batch.forEach(function (x) { try { x.resolve(result); } catch (eR) {} });
+                    st.lastSendAt = Date.now();
                   }
-                  st.lastSendAt = Date.now();
-                }
-              })().catch(() => {}).then(() => {
-                st.running = false;
-                if (st.pending.length) kick();
-              });
-            };
-            kick();
-            return Promise.resolve();
-          } catch (e) {
-            return Promise.resolve(run(text));
-          }
+                })().catch(() => {}).then(() => {
+                  st.running = false;
+                  if (st.pending.length) kick();
+                });
+              };
+              kick();
+            } catch (e) {
+              try {
+                Promise.resolve(run(text)).then(function (r) { resolveOuter(r && typeof r === "object" ? r : { ok: true }); }, function (e2) { resolveOuter({ ok: false, error: e2 }); });
+              } catch (e2) {
+                resolveOuter({ ok: false, error: e2 });
+              }
+            }
+          });
         }
         async handlerBossMessage(msgObj, bossId, text) {
+          if (!jhSeatIsOn()) {
+            logger$1.info("AI坐席未开启，不处理消息（开关关闭）");
+            return { ok: false, reason: "seat_off" };
+          }
           if (userStore$1.user.preference.drE && userStore$1.user.preference.dr > 0) {
             await Tools.sleep(userStore$1.user.preference.dr * 1e3 + Tools.getRandomNumber(0, 300));
           }
-          if (userStore$1.user.preference.cacheE !== false && _BossOption.messageCache.isMessageProcessed(bossId, text)) {
+          let _jhWrapMid = "";
+          try {
+            _jhWrapMid = (msgObj && msgObj.messages && msgObj.messages[0] && msgObj.messages[0].mid != null) ? String(msgObj.messages[0].mid) : "";
+          } catch (e) {}
+          const _jhCacheText = _jhWrapMid || String(text == null ? "" : text);
+          if (userStore$1.user.preference.cacheE !== false && _BossOption.messageCache.isMessageProcessed(bossId, _jhCacheText)) {
             logger$1.trace("【跳过重复消息】:", bossId, text);
-            return;
-          }
-try {
-  const _wrapMid = msgObj && msgObj.messages && msgObj.messages[0] ? msgObj.messages[0].mid : "";
-  if (_wrapMid != null && _wrapMid !== "") {
-    if (!_BossOption._jhProcessing) _BossOption._jhProcessing = /* @__PURE__ */ new Set();
-    const _lockKey = String(bossId) + ":" + String(_wrapMid);
-    if (_BossOption._jhProcessing.has(_lockKey)) {
-      logger$1.info("【跳过并发重复消息】同一条消息正在处理中:", bossId, text);
-      return;
-    }
-    _BossOption._jhProcessing.add(_lockKey);
-    setTimeout(() => {
-      try {
-        _BossOption._jhProcessing.delete(_lockKey);
-      } catch (e) {}
-    }, 18e4);
-  }
-} catch (e) {}
-          if (!userStore$1.user.aiSeatStatus) {
-            logger$1.info("AI坐席未开启，不处理消息（开关关闭）");
-            return;
+            return { ok: true, reason: "duplicate_message" };
           }
           // [R43] 只回复「坐席打开之后」收到的消息：刚上线 / 刚打开开关时同步下来的历史消息不回复，
           //   避免一上线就把之前堆积的旧消息全部自动回一遍（旧消息统一跳过，不登记指纹、不请求 AI）。
@@ -24566,138 +24634,225 @@ try {
                 const _w = (typeof Tools !== "undefined" && Tools && Tools.window) ? Tools.window : window;
                 if (_w && _w.__JH_AI_BOARD) _w.__JH_AI_BOARD.lastSkip = "已跳过打开前的旧消息：" + String(text == null ? "" : text).slice(0, 40);
               } catch (e3) {}
-              return;
+              return { ok: true, reason: "old_message" };
             }
           } catch (e) {}
-          // [R42] 只有在「坐席开启、确认要处理」时才登记消息指纹：
-          // 坐席关闭期间不消耗消息缓存，避免打开坐席后同一条消息被当成「已处理」而漏回。
-          if (userStore$1.user.preference.cacheE !== false) {
-            _BossOption.messageCache.markMessageAsProcessed(bossId, text);
-          }
-          if (!this.preHandlerMsgByMsgType(msgObj, text)) {
-            return;
-          }
-          const bossUserInfo = await this.getBossUserInfoByBossId(bossId);
-          if (!bossUserInfo) {
-            const bodyType = msgObj.messages[0].body.type;
-            if (bodyType === 15) {
-              return;
+          let _jhLockKey = "";
+          try {
+            if (_jhWrapMid) {
+              if (!_BossOption._jhProcessing) _BossOption._jhProcessing = /* @__PURE__ */ new Set();
+              const _lockKey = String(bossId) + ":" + _jhWrapMid;
+              if (_BossOption._jhProcessing.has(_lockKey)) {
+                logger$1.info("【跳过并发重复消息】同一条消息正在处理中:", bossId, text);
+                return { ok: false, reason: "locked" };
+              }
+              _BossOption._jhProcessing.add(_lockKey);
+              _jhLockKey = _lockKey;
             }
-            _BossOption.logRecorder.error("【处理Boss消息-失败】无法获取联系人信息", text);
-            return;
-          }
-          if (!this.preHandlerMsgByBodyType(msgObj, bossUserInfo, text)) {
-            return;
-          }
-          logger$1.debug("接收消息解码内容：", text);
-          const jobKey = _BossOption.buildJobKey(bossUserInfo);
-          // [R42] 去重/排队键统一用「联系人真实 bossId」：WS 拦截器与聊天事件适配器传入的 id
-          // 形态可能不同，各自成键会把同一条消息处理两次（重复回复 / 重复发送）。
-          const _jhSeatKey = (bossUserInfo && bossUserInfo.bossId != null && String(bossUserInfo.bossId) !== "") ? String(bossUserInfo.bossId) : String(bossId == null ? "" : bossId);
-          // [R39] 生成+发送整体进入该 HR 的串行队列（处理中到达的消息会合并，只生成一次回复）
-          const _jhAskAndReply = (jhAskText) => AiPower.ask(jhAskText, jobKey, bossUserInfo).then((resp) => {
-            var _a2, _b, _c, _d, _e;
-            let data = resp.data.data;
-            let answerTypeList = data == null ? void 0 : data.answerTypeList;
-            if (answerTypeList.includes(JobSeekerClonedAnswerTypeEnum.STOP)) {
-              logger$1.info("【处理Boss消息-忽略】停止交互");
-              return Promise.resolve();
+            const _jhMarkProcessed = () => {
+              if (userStore$1.user.preference.cacheE === false) return;
+              try { _BossOption.messageCache.markMessageAsProcessed(bossId, _jhCacheText); } catch (e) {}
+            };
+            if (!this.preHandlerMsgByMsgType(msgObj, text)) {
+              _jhMarkProcessed();
+              return { ok: true, reason: "skipped" };
             }
-            if (answerTypeList.includes(JobSeekerClonedAnswerTypeEnum.AI_SERVICE_EXCEPTION)) {
-              // [R62] 带上「上游返回的真实原因」，否则用户只看到「AI服务异常」无从排查
-              const _aiErrDetail = String((data && data.errorText) || "").replace(/^HTTP\s+/, "").trim();
-              logger$1.info("AI服务异常，暂时无法处理消息" + (_aiErrDetail ? "：" + _aiErrDetail : ""));
-              let _aiErrToastOk = true;
+            const bossUserInfo = await this.getBossUserInfoByBossId(bossId);
+            if (!bossUserInfo) {
+              const bodyType = (msgObj && msgObj.messages && msgObj.messages[0] && msgObj.messages[0].body) ? msgObj.messages[0].body.type : 0;
+              if (bodyType === 15) {
+                _jhMarkProcessed();
+                return { ok: true, reason: "skipped" };
+              }
+              _BossOption.logRecorder.error("【处理Boss消息-失败】无法获取联系人信息", text);
+              return { ok: false, reason: "contact_failed" };
+            }
+            if (!this.preHandlerMsgByBodyType(msgObj, bossUserInfo, text)) {
+              _jhMarkProcessed();
+              return { ok: true, reason: "skipped" };
+            }
+            logger$1.debug("接收消息解码内容：", text);
+            const jobKey = _BossOption.buildJobKey(bossUserInfo);
+            // [R42] 去重/排队键统一用「联系人真实 bossId」：WS 拦截器与聊天事件适配器传入的 id
+            // 形态可能不同，各自成键会把同一条消息处理两次（重复回复 / 重复发送）。
+            const _jhSeatKey = (bossUserInfo && bossUserInfo.bossId != null && String(bossUserInfo.bossId) !== "") ? String(bossUserInfo.bossId) : String(bossId == null ? "" : bossId);
+            // [R39] 生成+发送整体进入该 HR 的串行队列（处理中到达的消息会合并，只生成一次回复）
+            const _jhAskAndReply = async (jhAskText) => {
+              let resp;
               try {
-                if (typeof localAiErrShouldToast === "function") _aiErrToastOk = localAiErrShouldToast();
-              } catch (eT) {}
-              if (_aiErrToastOk) {
-                ElMessage({
-                  type: "error",
-                  duration: 8e3,
-                  message: "AI服务异常，暂时无法处理消息" + (_aiErrDetail ? "：" + _aiErrDetail.slice(0, 160) : "（请检查「AI配置」里的接口地址 / API KEY）")
-                });
+                resp = await AiPower.ask(jhAskText, jobKey, bossUserInfo);
+              } catch (e) {
+                const _askErr = (e && e.message) ? String(e.message) : String(e || "未知错误");
+                logger$1.warn("AI坐席调用失败", _askErr);
+                return { ok: false, reason: "ai_error", error: _askErr };
               }
-              return Promise.resolve();
-            }
-            if (answerTypeList.includes(JobSeekerClonedAnswerTypeEnum.MSG_TEXT)) {
-  const _replyText = String(data.answerContent == null ? "" : data.answerContent);
-  if (localAiReplyAlreadySent(_jhSeatKey, _replyText)) {
-    logger$1.info("【跳过重复回复】内容与最近已发送的回复重复或高度相似:", bossId, _replyText);
-    try {
-      const _w = (typeof Tools !== "undefined" && Tools && Tools.window) ? Tools.window : window;
-      if (_w && _w.__JH_AI_BOARD) _w.__JH_AI_BOARD.lastSkip = "已跳过重复回复：" + _replyText.slice(0, 40);
-    } catch (e) {}
-  } else {
-    const html = this.buildNoticeHtml((_b = (_a2 = msgObj.messages[0]) == null ? void 0 : _a2.from) == null ? void 0 : _b.name, (_d = (_c = msgObj.messages[0]) == null ? void 0 : _c.from) == null ? void 0 : _d.avatar, text, data.answerContent);
-    try { this._jhHrTextByBoss = this._jhHrTextByBoss || {}; this._jhHrTextByBoss[_jhSeatKey] = text; } catch (e) {}
-    this.sendMsg(_jhSeatKey, _replyText + Tools.getEndChar(), void 0, html);
-  }
-}
-            if (answerTypeList.includes(JobSeekerClonedAnswerTypeEnum.BOSS_OPERATION)) {
-              (_e = data == null ? void 0 : data.operationTypeList) == null ? void 0 : _e.includes(BossOperationTypeEnum.SEND_RESUME);
-              {
-                this.sendResumeFile(bossId).then((_2) => {
-                });
+              const data = (resp && resp.data && resp.data.data) ? resp.data.data : {};
+              const answerTypeList = Array.isArray(data.answerTypeList) ? data.answerTypeList : [];
+              const operationTypeList = Array.isArray(data.operationTypeList) ? data.operationTypeList : [];
+              if (!answerTypeList.length) {
+                logger$1.warn("AI坐席未返回有效结果", data);
+                return { ok: false, reason: "ai_empty" };
               }
-            }
-            bossChatAdapter.sendRead(bossUserInfo, msgObj.messages[0].mid).catch((e) => _BossOption.logRecorder.warn("发送已读消息失败", e));
-            setTimeout(() => {
-              const bossEleList = Array.from(document.querySelectorAll(".friend-content"));
-              bossEleList.filter((bossEle) => {
-                var _a3, _b2, _c2;
-                return bossUserInfo.bossId === ((_c2 = (_b2 = (_a3 = bossEle == null ? void 0 : bossEle.__vue__) == null ? void 0 : _a3._props) == null ? void 0 : _b2.source) == null ? void 0 : _c2.uid);
-              }).forEach((bossEle) => {
-                bossEle.querySelectorAll(".notice-badge").forEach((badgeEle) => {
-                  badgeEle.remove();
-                  return;
+              if (answerTypeList.includes(JobSeekerClonedAnswerTypeEnum.STOP)) {
+                logger$1.info("【处理Boss消息-忽略】停止交互");
+                return { ok: false, reason: "stop" };
+              }
+              if (answerTypeList.includes(JobSeekerClonedAnswerTypeEnum.AI_SERVICE_EXCEPTION)) {
+                const _aiErrDetail = String((data && data.errorText) || "").replace(/^HTTPs+/, "").trim();
+                logger$1.info("AI服务异常，暂时无法处理消息" + (_aiErrDetail ? "：" + _aiErrDetail : ""));
+                let _aiErrToastOk = true;
+                try {
+                  if (typeof localAiErrShouldToast === "function") _aiErrToastOk = localAiErrShouldToast();
+                } catch (eT) {}
+                if (_aiErrToastOk) {
+                  ElMessage({
+                    type: "error",
+                    duration: 8e3,
+                    message: "AI服务异常，暂时无法处理消息" + (_aiErrDetail ? "：" + _aiErrDetail.slice(0, 160) : "（请检查「AI配置」里的接口地址 / API KEY）")
+                  });
+                }
+                return { ok: false, reason: "ai_error", error: _aiErrDetail };
+              }
+              let _jhSentOk = false;
+              let _jhActionOk = false;
+              if (answerTypeList.includes(JobSeekerClonedAnswerTypeEnum.MSG_TEXT)) {
+                const _replyText = String(data.answerContent == null ? "" : data.answerContent).trim();
+                if (!_replyText) {
+                  logger$1.warn("AI坐席返回了空回复");
+                  return { ok: false, reason: "ai_empty" };
+                }
+                if (localAiReplyAlreadySent(_jhSeatKey, _replyText)) {
+                  logger$1.info("【跳过重复回复】内容与最近已发送的回复重复或高度相似:", bossId, _replyText);
+                  try {
+                    const _w = (typeof Tools !== "undefined" && Tools && Tools.window) ? Tools.window : window;
+                    if (_w && _w.__JH_AI_BOARD) _w.__JH_AI_BOARD.lastSkip = "已跳过重复回复：" + _replyText.slice(0, 40);
+                  } catch (e) {}
+                  return { ok: false, reason: "duplicate" };
+                }
+                const html = this.buildNoticeHtml(
+                  ((msgObj && msgObj.messages && msgObj.messages[0] && msgObj.messages[0].from) ? msgObj.messages[0].from.name : ""),
+                  ((msgObj && msgObj.messages && msgObj.messages[0] && msgObj.messages[0].from) ? msgObj.messages[0].from.avatar : ""),
+                  text,
+                  _replyText
+                );
+                try { this._jhHrTextByBoss = this._jhHrTextByBoss || {}; this._jhHrTextByBoss[_jhSeatKey] = text; } catch (e) {}
+                const _sendRes = await this.sendMsg(_jhSeatKey, _replyText + Tools.getEndChar(), void 0, html);
+                if (_sendRes && _sendRes.duplicate) {
+                  return { ok: false, reason: "duplicate" };
+                }
+                if (!_sendRes || !_sendRes.ok) {
+                  const _sendErr = (_sendRes && _sendRes.error) ? String(_sendRes.error) : "发送失败";
+                  logger$1.warn("AI坐席回复发送失败，稍后可重试", _sendErr);
+                  return { ok: false, reason: "send_failed", error: _sendErr };
+                }
+                _jhSentOk = true;
+              }
+              if (answerTypeList.includes(JobSeekerClonedAnswerTypeEnum.BOSS_OPERATION) && operationTypeList.includes(BossOperationTypeEnum.SEND_RESUME)) {
+                try {
+                  await this.sendResumeFile(_jhSeatKey);
+                  _jhActionOk = true;
+                } catch (e) {
+                  _BossOption.logRecorder.warn("发送简历失败", e);
+                }
+              }
+              if (!_jhSentOk && !_jhActionOk) {
+                logger$1.warn("AI坐席没有生成可发送的回复");
+                return { ok: false, reason: "ai_empty" };
+              }
+              try {
+                bossChatAdapter.sendRead(bossUserInfo, msgObj.messages[0].mid).catch((e) => _BossOption.logRecorder.warn("发送已读消息失败", e));
+              } catch (e) {}
+              setTimeout(() => {
+                const bossEleList = Array.from(document.querySelectorAll(".friend-content"));
+                bossEleList.filter((bossEle) => {
+                  var _a3, _b2, _c2;
+                  return bossUserInfo.bossId === ((_c2 = (_b2 = (_a3 = bossEle == null ? void 0 : bossEle.__vue__) == null ? void 0 : _a3._props) == null ? void 0 : _b2.source) == null ? void 0 : _c2.uid);
+                }).forEach((bossEle) => {
+                  bossEle.querySelectorAll(".notice-badge").forEach((badgeEle) => {
+                    badgeEle.remove();
+                    return;
+                  });
                 });
-              });
-            }, 500);
-          });
-          return _BossOption.jhSeatEnqueue(_jhSeatKey, text, _jhAskAndReply);
+              }, 500);
+              return { ok: true };
+            };
+            const _result = await _BossOption.jhSeatEnqueue(_jhSeatKey, text, _jhAskAndReply);
+            if (_result && (_result.ok === true || _result.reason === "stop" || _result.reason === "duplicate")) {
+              _jhMarkProcessed();
+            } else if (!_result || !_result.ok) {
+              logger$1.warn("AI坐席本轮未完成，保留消息以便重试", _result);
+            }
+            return _result;
+          } finally {
+            if (_jhLockKey) {
+              try { _BossOption._jhProcessing.delete(_jhLockKey); } catch (e) {}
+            }
+          }
         }
-        sendMsg(bossId, msg, image, html) {
-          // [R42] 发送级兜底去重：任何上游路径重复触发时，相同/高度相似内容都只发一次
+        async sendMsg(bossId, msg, image, html) {
+          const _sendText = String(msg == null ? "" : msg);
+          // [R72] 发送级兜底去重：任何上游路径重复触发时，相同/高度相似内容都只发一次
           if (!image) {
             try {
-              const _sendText = String(msg == null ? "" : msg);
               if (localAiReplyAlreadySent(bossId, _sendText)) {
                 logger$1.info("【发送前拦截】与最近已发送内容重复，已跳过:", bossId, _sendText.slice(0, 40));
                 try {
                   const _w2 = (typeof Tools !== "undefined" && Tools && Tools.window) ? Tools.window : window;
                   if (_w2 && _w2.__JH_AI_BOARD) _w2.__JH_AI_BOARD.lastSkip = "发送前拦截重复内容：" + _sendText.slice(0, 40);
                 } catch (e) {}
-                return;
+                return { ok: false, duplicate: true, reason: "duplicate" };
               }
-              localAiMarkReplySent(bossId, _sendText);
             } catch (e) {}
           }
-          this.getBossUserInfoByBossId(bossId).then((bossUserInfo) => {
-            if (!bossUserInfo) {
-              _BossOption.logRecorder.error("发送消息失败，联系人信息获取失败");
-              return;
+          let bossUserInfo = null;
+          try {
+            bossUserInfo = await this.getBossUserInfoByBossId(bossId);
+          } catch (e) {
+            const _e0 = (e && e.message) ? String(e.message) : String(e || "未知错误");
+            _BossOption.logRecorder.error("发送消息失败，联系人信息获取异常", _e0);
+            return { ok: false, error: "联系人信息获取异常" };
+          }
+          if (!bossUserInfo) {
+            _BossOption.logRecorder.error("发送消息失败，联系人信息获取失败");
+            return { ok: false, error: "联系人信息获取失败" };
+          }
+          try {
+            if (image) {
+              await bossChatAdapter.sendImage(bossUserInfo, image);
+            } else {
+              await bossChatAdapter.sendText(bossUserInfo, msg);
             }
-            const sendPromise = image ? bossChatAdapter.sendImage(bossUserInfo, image) : bossChatAdapter.sendText(bossUserInfo, msg);
-            sendPromise.then(() => {
-              try {
-                // [R52] 回复成功 = 一轮交流完成：统计高意向轮数 + 按开关发通知（替代旧版固定的 GM_notification）
-                const _jhHrText = (this._jhHrTextByBoss && this._jhHrTextByBoss[bossId]) || "";
-                jhSeatReplySent(bossId, _jhHrText);
-              } catch (e) {
-              }
-              if (html) {
-                ElNotification({
-                  type: "success",
-                  title: "AI坐席回复",
-                  showClose: false,
-                  duration: 2e3,
-                  dangerouslyUseHTMLString: true,
-                  message: html
-                });
-              }
-            }).catch((e) => _BossOption.logRecorder.error("发送消息失败", e));
-          });
+          } catch (e) {
+            const _e1 = (e && e.message) ? String(e.message) : String(e || "发送失败");
+            _BossOption.logRecorder.error("发送消息失败", _e1);
+            return { ok: false, error: _e1 };
+          }
+          // [R72] 只有真实送达后才登记「已发送」记忆，失败的消息允许下一轮重试
+          if (!image) {
+            try {
+              localAiMarkReplySent(bossId, _sendText);
+              if (typeof jhSeatSelfSentNote === "function") jhSeatSelfSentNote(_sendText);
+            } catch (e) {}
+          }
+          try {
+            // [R52] 回复成功 = 一轮交流完成：统计高意向轮数 + 按开关发通知（替代旧版固定的 GM_notification）
+            const _jhHrText = (this._jhHrTextByBoss && this._jhHrTextByBoss[bossId]) || "";
+            jhSeatReplySent(bossId, _jhHrText);
+          } catch (e) {
+          }
+          if (html) {
+            try {
+              ElNotification({
+                type: "success",
+                title: "AI坐席回复",
+                showClose: false,
+                duration: 2e3,
+                dangerouslyUseHTMLString: true,
+                message: html
+              });
+            } catch (e) {}
+          }
+          return { ok: true };
         }
         async sendResumeFile(bossId) {
           let resumeId = userStore$1.user.resumeId;
@@ -25044,7 +25199,7 @@ try {
       const jhSeatSelfSent = [];
       function jhSeatSelfSentNote(text) {
         try {
-          const t = String(text == null ? "" : text).trim();
+          const t = String(text == null ? "" : text).replace(/\u0000/g, "").trim();
           if (!t) return;
           jhSeatSelfSent.push({ text: t, at: Date.now() });
           while (jhSeatSelfSent.length > 24) jhSeatSelfSent.shift();
@@ -25052,7 +25207,7 @@ try {
       }
       function jhSeatSelfSentMatch(text) {
         try {
-          const t = String(text == null ? "" : text).trim();
+          const t = String(text == null ? "" : text).replace(/\u0000/g, "").trim();
           if (!t) return false;
           const now = Date.now();
           for (let i = jhSeatSelfSent.length - 1; i >= 0; i--) {
@@ -25066,6 +25221,21 @@ try {
           return false;
         }
       }
+      function jhSeatIsOn() {
+        try {
+          const w = (typeof Tools !== "undefined" && Tools && Tools.window) ? Tools.window : (typeof window !== "undefined" ? window : null);
+          const r = w && typeof w.__JH_SEAT_STATUS_READ__ === "function" ? w.__JH_SEAT_STATUS_READ__(null) : null;
+          if (r !== null && r !== void 0) return !!r;
+        } catch (e) {}
+        try {
+          if (typeof GM_getValue === "function") {
+            if (Number(GM_getValue("local_ai_seat_always_on", 0))) return true;
+            const g = GM_getValue("local_ai_seat_status", null);
+            if (g !== null && g !== void 0 && g !== "") return !!Number(g);
+          }
+        } catch (e) {}
+        try { return !!(userStore$1 && userStore$1.user && Number(userStore$1.user.aiSeatStatus)); } catch (e) { return false; }
+      }
       function jhSeatManualReplyDetected(msgText) {
         try {
           const text = String(msgText == null ? "" : msgText);
@@ -25074,7 +25244,7 @@ try {
           if (jhSeatSelfSentMatch(text)) return false;
           let store = null;
           try { store = userStore || (userStore = UserStore()); } catch (e) { store = null; }
-          const on = !!(store && store.user && store.user.aiSeatStatus);
+          const on = jhSeatIsOn();
           if (!on) return false;
           // [R68] 「一直开启」模式下，本人手动回复不自动关闭坐席。
           try {
@@ -25191,7 +25361,7 @@ try {
         if (!userStore) {
           userStore = UserStore();
         }
-        if (!userStore.user.aiSeatStatus) {
+        if (!jhSeatIsOn()) {
           logger$1.info("AI坐席未开启结束-前置（开关关闭）");
           return data;
         }
@@ -37784,8 +37954,8 @@ const jhAiFdTpl = (tpl, ctx) => String(tpl == null ? "" : tpl).replace(/\{\{\s*(
             try { lines.push("AI智能投递助手 · 招呼语诊断 · " + new Date().toLocaleString()); } catch (e) {}
             try {
               const ver = (typeof GM_info !== "undefined" && GM_info && GM_info.script && GM_info.script.version) || "";
-              lines.push("脚本版本：" + (ver || "26.10.4"));
-            } catch (e) { lines.push("脚本版本：26.10.4"); }
+              lines.push("脚本版本：" + (ver || "26.12.1"));
+            } catch (e) { lines.push("脚本版本：26.12.1"); }
             try {
               let _jhB = null;
               try { if (typeof window !== "undefined" && window && window.__JH_AI_BOARD) _jhB = window.__JH_AI_BOARD; } catch (e0) {}
@@ -38276,6 +38446,9 @@ const jhAiFdTpl = (tpl, ctx) => String(tpl == null ? "" : tpl).replace(/\{\{\s*(
           const jhSeatFromLs = () => {
             // [R37] 优先读 GM 值：它与运行时判定（getLocalUser / 收消息拦截）同源，
             // localStorage 只作为兜底，避免「写入失败导致开关回跳、显示与实际相反」。
+            try {
+              if (typeof GM_getValue === "function" && Number(GM_getValue("local_ai_seat_always_on", 0))) return true;
+            } catch (e) {}
             try {
               const g = GM_getValue("local_ai_seat_status", null);
               if (g != null) return !!Number(g);
@@ -39991,6 +40164,17 @@ const _sfc_main$8 = /* @__PURE__ */ defineComponent({
           const _seatAlwaysRead = () => {
             try { return !!(typeof GM_getValue === "function" && Number(GM_getValue("local_ai_seat_always_on", 0))); } catch (e) { return false; }
           };
+          // [R72] 坐席开关统一读取：优先页面共享读取器，避免本地缓存旧值导致「显示已开、实际不收消息」
+          const _jhSeatUiOn = () => {
+            try {
+              const w = (typeof Tools !== "undefined" && Tools && Tools.window) ? Tools.window : window;
+              if (w && typeof w.__JH_SEAT_STATUS_READ__ === "function") {
+                const r = w.__JH_SEAT_STATUS_READ__(null);
+                if (r !== null && r !== void 0) return !!r;
+              }
+            } catch (e) {}
+            try { return !!(userStore && userStore.user && Number(userStore.user.aiSeatStatus)); } catch (e) { return false; }
+          };
           const _seatAlwaysWrite = (v) => {
             try { if (typeof GM_setValue === "function") GM_setValue("local_ai_seat_always_on", v ? 1 : 0); } catch (e) {}
           };
@@ -40077,7 +40261,7 @@ const _sfc_main$8 = /* @__PURE__ */ defineComponent({
             seatAlwaysOn.value = _on;
             try { localStorage.setItem("ai-job-user", JSON.stringify(userStore.user)); } catch (e) {}
             if (_on) {
-              if (!userStore.user.aiSeatStatus) {
+              if (!_jhSeatUiOn()) {
                 try { await handlerAISeatStatusChange(1); } catch (e) {}
               }
               ElNotification({ title: "AI坐席一直开启", message: "已开启「一直开启」模式：刷新页面或自动关闭后会恢复 AI 坐席。关闭普通坐席开关会同步退出该模式。", type: "success", duration: 4e3 });
@@ -40087,7 +40271,7 @@ const _sfc_main$8 = /* @__PURE__ */ defineComponent({
           };
           // [R68] 页面启动恢复：仅在 AI 配置可用且普通坐席当前关闭时自动打开。
           try {
-            if (_seatAlwaysRead() && jhAiCfgReady().ok && !userStore.user.aiSeatStatus) {
+            if (_seatAlwaysRead() && jhAiCfgReady().ok && !_jhSeatUiOn()) {
               setTimeout(() => { try { handlerAISeatStatusChange(1); } catch (e) {} }, 900);
             }
           } catch (e) {}
@@ -40332,7 +40516,7 @@ const _sfc_main$8 = /* @__PURE__ */ defineComponent({
                   _jhFilterState2 = _p2.afE !== false;
                 } catch (e) {}
                 return {
-                  seat: !!userStore.user.aiSeatStatus,
+                  seat: _jhSeatUiOn(),
                   seatAlways: _seatAlwaysRead(),
                   greetingOn: !!_greetOn,
                   filterOn: !!_filterOn,
@@ -40365,7 +40549,7 @@ const _sfc_main$8 = /* @__PURE__ */ defineComponent({
             const _component_el_dialog = ElDialog;
             return openBlock(), createElementBlock(Fragment, null, [
               createVNode(_jhAiDashboardComp, {
-                aiSeatOn: userStore.user.aiSeatStatus ? true : false,
+                aiSeatOn: _jhSeatUiOn(),
                 pushText: pushBtnText.value,
                 pushing: pushStatus.value === unref(PushStatus).PUSHING,
                 successCount: unref(pushResultCounter).successCount,
@@ -40492,7 +40676,7 @@ const _sfc_main$8 = /* @__PURE__ */ defineComponent({
                           "active-value": 1,
                           "inactive-value": 0,
                           class: "jh-sw jh-seat-switch",
-                          modelValue: userStore.user.aiSeatStatus ? 1 : 0,
+                          modelValue: _jhSeatUiOn() ? 1 : 0,
                           "onUpdate:modelValue": ($event) => {},
                           onChange: handlerAISeatStatusChange
                         }, null, 8, ["modelValue"]),
@@ -42207,7 +42391,7 @@ const _sfc_main$8 = /* @__PURE__ */ defineComponent({
       });
       const RunRecord = /* @__PURE__ */ _export_sfc(_sfc_main$6, [["__scopeId", "data-v-de025004"]]);
       const _hoisted_1$4 = { class: "markdown-body" };
-      const _hoisted_2$3 = /* @__PURE__ */ createStaticVNode('<h2>AI智能投递助手 · 功能使用文档</h2><p>本文按功能组织，说明各项能力的使用方式。当前版本：v26.10.4。</p><hr><h3>一、快速开始</h3><ul><li><strong>配置 AI：</strong>打开「AI配置」，选择或填写模型供应商、模型名称、API KEY、BASE URL，点「测试连接」，通过后启用自有 API 并保存。</li><li><strong>导入简历：</strong>点击首页「导入简历」。可导入 BOSS 附件简历，也可上传图片、PDF、Word（DOC/DOCX/RTF）简历；识别结果会自动作为招呼语与回复的主要依据。</li><li><strong>设置偏好：</strong>在「偏好设置」里维护岗位关键词、城市、薪资范围、学历、公司规模等筛选条件；月薪和日薪分别设置，右侧按钮为绿色表示该筛选已启用。</li><li><strong>开始投递：</strong>回到「AI助手」首页，确认 AI 配置与简历状态正常后点「开始投递」。过程中可随时点「停止投递」。</li></ul><h3>二、AI 配置</h3><ul><li><strong>自有 API：</strong>兼容 OpenAI 格式接口。BASE URL 填写到接口域名或完整接口地址均可，例如 <code>http://127.0.0.1:8788/v1/chat/completions</code>。</li><li><strong>模型读取：</strong>填好 API KEY 和 BASE URL 后点「读取模型」，成功后模型会进入下拉列表；也可直接手动填写模型名称。</li><li><strong>测试连接：</strong>会显示请求状态、HTTP 状态码、目标地址和返回摘要；失败时优先检查 KEY、接口地址、模型名、跨域权限和网关服务。</li><li><strong>模型库：</strong>常用模型可保存到模型库，并可为不同功能指定模型；未指定时使用当前默认模型。</li><li><strong>思考输出：</strong>默认只输出结果，自动剥离 <code>&lt;thinking&gt;</code>、<code>...</code> 等思考块；如需保留过程，可切换为允许思考过程。</li></ul><h3>三、简历与个人信息</h3><ul><li><strong>导入方式：</strong>支持 BOSS 附件简历、图片简历、扫描件 PDF、Word（DOC/DOCX/RTF）。图片和扫描件会调用配置的视觉模型识别。</li><li><strong>识别内容：</strong>自动提取姓名、目标职位、工作年限、学历、期望城市、期望薪资、核心技能、项目亮点和到岗时间；识别后可手动修正。</li><li><strong>个人信息：</strong>样式与 BOSS 个人信息一致，可逐项编辑；AI 生成内容时以简历信息为主，并可结合 BOSS 个人资料补充求职者技能。</li><li><strong>输出提示词：</strong>在简历信息中填写「招呼语输出要求」，例如突出后端项目、弱化短期空窗、强调可到岗时间，AI 会按这个要求生成。</li><li><strong>自动筛选：</strong>期望城市和期望薪资不仅用于生成沟通内容，也会参与投递前自动筛选。</li></ul><h3>四、自动投递</h3><ul><li><strong>开始与停止：</strong>首页按钮控制整轮投递。开始前会检查 AI 配置；停止后当前任务会标记为已停止，不会继续处理后续岗位。</li><li><strong>单次限制：</strong>「单次投递限制」范围为 <strong>1-150</strong>，可直接输入或点 - / + 调整；默认 150。</li><li><strong>每日限制：</strong>BOSS 每日最多 150 次新沟通（平台原生上限）。助手按平台官方返回的「您今天已与 N 位BOSS沟通」数字统计并显示；120 次提醒时自动继续投递后续岗位（该岗位不计入成功/失败），真正达到 150 次上限时自动停止投递。</li><li><strong>筛选顺序：</strong>先按偏好设置做硬性筛选，再执行 AI 过滤评分；通过后生成并发送招呼语。</li><li><strong>状态回执：</strong>等待中 → 分析中 → 投递成功 / 已过滤 / 未知报错；每一步都会写入本地结果日志。</li><li><strong>延迟配置（防风控）：</strong>「偏好设置 → 延迟配置」可调 投递开始 / 投递间隔 / 投递翻页 / 消息发送（秒）；数值越大越接近真人操作、越不易触发平台风控，推荐 投递开始 3 秒、投递间隔 5 秒、投递翻页 10 秒以上、消息发送 2 秒。设置低于推荐值时，面板会给出风控提醒；「预设 → 默认配置（防风控推荐）」可一键套用推荐值。</li></ul><h3>五、AI 招呼语</h3><ul><li><strong>功能开关：</strong>首页「AI招呼语」旁的小开关默认开启；绿色为开启，白色为关闭。</li><li><strong>生成逻辑：</strong>读取岗位要求、薪资、城市、公司信息、本人简历、个人信息和输出提示词，生成一条针对性开场消息，不编造简历里不存在的信息。</li><li><strong>送达校验：</strong>发送后等待聊天回执确认；未确认会自动重试或补发，并避免重复发送同一内容。</li><li><strong>诊断：</strong>如出现「招呼语失败」，点「AI 状态分析」右上角「招呼语诊断」查看生成失败、发送失败、网络、回执或账号限制等具体原因。</li><li><strong>统计口径：</strong>只有确认送达的招呼语才计入已发送和每日 150 次额度。</li></ul><h3>六、AI 过滤</h3><ul><li><strong>功能开关：</strong>首页「AI过滤」旁的小开关默认开启；关闭后不再调用 AI 打分，仅按基础筛选投递。</li><li><strong>评分阈值：</strong>AI 会输出匹配分和不匹配原因；低于阈值则标记为已过滤，不再发起沟通。</li><li><strong>测试项目：</strong>在 AI 过滤面板中粘贴或选择岗位内容进行测试，可立即看到评分、结论和理由，便于调整阈值。</li><li><strong>基础条件：</strong>城市、月薪、日薪、学历、公司规模、行业等条件仍会先执行，减少不必要的 AI 请求。</li></ul><h3>七、AI 坐席</h3><ul><li><strong>默认状态：</strong>AI 坐席默认关闭；开启后作为求职者分身自动回复新消息。</li><li><strong>只回复新消息：</strong>刚开启、刷新或上线时同步下来的历史消息不会自动回复，只处理开启后收到的新消息。</li><li><strong>上下文记忆：</strong>本地保留与每位 HR 的对话记忆，回复会承接上文，不重新自我介绍、不重复发送相似内容。</li><li><strong>回复速度：</strong>自定义数值和单位；同时作为同一 HR 两次回复的最小间隔。HR 连发多条时会先合并再回一次。</li><li><strong>手动接管：</strong>检测到手机端同步或电脑端本人手动回复时，会自动关闭 AI 坐席，避免与本人抢答。</li><li><strong>一直开启：</strong>在「AI 坐席」旁打开「一直开启」，刷新页面会自动恢复坐席；手动回复或高意向触发自动关闭时也会保持在线。关闭普通坐席开关会同步退出该模式。</li><li><strong>通知：</strong>支持每轮交流通知、高意向通知、高意向自动停止坐席；高意向按轮数或关键词判定。</li><li><strong>聊天页按钮：</strong>BOSS 聊天页会多出「重启当前会话AI座席」按钮，点一下即可让座席重新接管当前 HR 会话。</li><li><strong>批量发送消息：</strong>同一页的「批量发送消息」可给多位 HR 群发同一条内容：点按钮后勾选联系人、输入内容再发送；点「取消」不会发出任何消息。</li></ul><h3>八、AI 状态分析</h3><ul><li><strong>卡片含义：</strong>灰色=等待中，紫色=分析中，绿色=投递成功，橙色=已过滤，红色=未知报错。</li><li><strong>动画看板：</strong>卡片采用扇形叠放布局，自动跟随最新任务；悬停可查看岗位处理详情。</li><li><strong>滚轮操作：</strong>在卡片条上滚动鼠标滚轮可左右移动；无任何操作 20 秒后自动回到默认跟随效果。</li><li><strong>跳转详情：</strong>点击卡片可打开对应岗位详情页；失败卡片可查看最近错误信息。</li><li><strong>诊断入口：</strong>右上角「招呼语诊断」用于排查招呼语未发送、未送达、重复发送等问题。</li></ul><h3>九、投递统计</h3><ul><li><strong>周期选项卡：</strong>支持「今日 / 本周 / 本月」切换，默认显示今日。</li><li><strong>核心指标：</strong>投递次数、公司数量（去重）、相同公司概率、HR 活跃度、成功率、过滤率和 AI 评分均值。</li><li><strong>趋势与排行：</strong>查看近 7 / 近 30 天投递趋势、公司投递 TOP5、最近 50 条投递明细。</li><li><strong>自动刷新：</strong>数据本地保存并定时刷新，也可点「刷新数据」立即更新；成功投递最多保留 5000 条，结果日志最多 3000 条。</li></ul><h3>十、常见问题</h3><ul><li><strong>AI 无法连接：</strong>先点「测试连接」。408 或 Failed to fetch 通常表示网关不可达、接口超时或跨域被拦截；确认服务已启动、地址可访问，并在脚本授权中允许目标域名。</li><li><strong>模型读取为空：</strong>确认 KEY 有效、BASE URL 指向模型列表接口或兼容网关；部分网关只支持固定模型名，此时可直接手动填写。</li><li><strong>招呼语失败：</strong>打开「招呼语诊断」，区分生成失败与发送失败；生成失败多为 AI 配置问题，发送失败多为网络、回执、好友关系或账号限制。</li><li><strong>简历识别为空：</strong>换清晰图片或文本版 PDF/Word；图片和扫描件需配置可用的视觉模型；识别后请检查个人信息是否完整。</li><li><strong>界面不显示：</strong>确认脚本已启用并运行在 BOSS 页面；刷新页面或重新进入求职页；本助手会接管主界面，停用脚本可恢复 BOSS 原生界面。</li><li><strong>按钮无效：</strong>先检查是否弹出未保存的配置或错误提示；如开关状态与显示不一致，重新进入 AI助手 页或刷新页面后再操作。</li></ul><h3>十一、浏览器扩展版（可选）</h3><ul><li><strong>一份代码两种用法：</strong>同一套功能既可作为油猴脚本使用，也可作为浏览器扩展安装，两种方式功能一致。</li><li><strong>网络更通畅：</strong>扩展版的请求由扩展后台发出，不受 https 页面与 http 接口之间的混合内容限制，自建网关 / 中转站都能直连。</li><li><strong>安装方式：</strong>Edge / Chrome 打开「管理扩展」→ 打开「开发者模式」→「加载解压缩的扩展」→ 选择 <code>AI智能投递助手-浏览器扩展</code> 目录；压缩包 <code>AI智能投递助手-浏览器扩展.zip</code> 解压后即是该目录。</li><li><strong>存储说明：</strong>扩展版的配置保存在扩展自己的存储里，与油猴版互不干扰；两边的 API Key、模型库等需各自填一次。</li></ul><hr><p>提示：所有配置和记录均保存在本地浏览器；清除浏览器数据会同时清除这些配置与记录。</p>', 35);
+      const _hoisted_2$3 = /* @__PURE__ */ createStaticVNode('<h2>AI智能投递助手 · 功能使用文档</h2><p>本文按功能组织，说明各项能力的使用方式。当前版本：v26.12.1。</p><hr><h3>一、快速开始</h3><ul><li><strong>配置 AI：</strong>打开「AI配置」，选择或填写模型供应商、模型名称、API KEY、BASE URL，点「测试连接」，通过后启用自有 API 并保存。</li><li><strong>导入简历：</strong>点击首页「导入简历」。可导入 BOSS 附件简历，也可上传图片、PDF、Word（DOC/DOCX/RTF）简历；识别结果会自动作为招呼语与回复的主要依据。</li><li><strong>设置偏好：</strong>在「偏好设置」里维护岗位关键词、城市、薪资范围、学历、公司规模等筛选条件；月薪和日薪分别设置，右侧按钮为绿色表示该筛选已启用。</li><li><strong>开始投递：</strong>回到「AI助手」首页，确认 AI 配置与简历状态正常后点「开始投递」。过程中可随时点「停止投递」。</li></ul><h3>二、AI 配置</h3><ul><li><strong>自有 API：</strong>兼容 OpenAI 格式接口。BASE URL 填写到接口域名或完整接口地址均可，例如 <code>http://127.0.0.1:8788/v1/chat/completions</code>。</li><li><strong>模型读取：</strong>填好 API KEY 和 BASE URL 后点「读取模型」，成功后模型会进入下拉列表；也可直接手动填写模型名称。</li><li><strong>测试连接：</strong>会显示请求状态、HTTP 状态码、目标地址和返回摘要；失败时优先检查 KEY、接口地址、模型名、跨域权限和网关服务。</li><li><strong>模型库：</strong>常用模型可保存到模型库，并可为不同功能指定模型；未指定时使用当前默认模型。</li><li><strong>思考输出：</strong>默认只输出结果，自动剥离 <code>&lt;thinking&gt;</code>、<code>...</code> 等思考块；如需保留过程，可切换为允许思考过程。</li></ul><h3>三、简历与个人信息</h3><ul><li><strong>导入方式：</strong>支持 BOSS 附件简历、图片简历、扫描件 PDF、Word（DOC/DOCX/RTF）。图片和扫描件会调用配置的视觉模型识别。</li><li><strong>识别内容：</strong>自动提取姓名、目标职位、工作年限、学历、期望城市、期望薪资、核心技能、项目亮点和到岗时间；识别后可手动修正。</li><li><strong>个人信息：</strong>样式与 BOSS 个人信息一致，可逐项编辑；AI 生成内容时以简历信息为主，并可结合 BOSS 个人资料补充求职者技能。</li><li><strong>输出提示词：</strong>在简历信息中填写「招呼语输出要求」，例如突出后端项目、弱化短期空窗、强调可到岗时间，AI 会按这个要求生成。</li><li><strong>自动筛选：</strong>期望城市和期望薪资不仅用于生成沟通内容，也会参与投递前自动筛选。</li></ul><h3>四、自动投递</h3><ul><li><strong>开始与停止：</strong>首页按钮控制整轮投递。开始前会检查 AI 配置；停止后当前任务会标记为已停止，不会继续处理后续岗位。</li><li><strong>单次限制：</strong>「单次投递限制」范围为 <strong>1-150</strong>，可直接输入或点 - / + 调整；默认 150。</li><li><strong>每日限制：</strong>BOSS 每日最多 150 次新沟通（平台原生上限）。助手按平台官方返回的「您今天已与 N 位BOSS沟通」数字统计并显示；120 次提醒时自动继续投递后续岗位（该岗位不计入成功/失败），真正达到 150 次上限时自动停止投递。</li><li><strong>筛选顺序：</strong>先按偏好设置做硬性筛选，再执行 AI 过滤评分；通过后生成并发送招呼语。</li><li><strong>状态回执：</strong>等待中 → 分析中 → 投递成功 / 已过滤 / 未知报错；每一步都会写入本地结果日志。</li><li><strong>延迟配置（防风控）：</strong>「偏好设置 → 延迟配置」可调 投递开始 / 投递间隔 / 投递翻页 / 消息发送（秒）；数值越大越接近真人操作、越不易触发平台风控，推荐 投递开始 3 秒、投递间隔 5 秒、投递翻页 10 秒以上、消息发送 2 秒。设置低于推荐值时，面板会给出风控提醒；「预设 → 默认配置（防风控推荐）」可一键套用推荐值。</li></ul><h3>五、AI 招呼语</h3><ul><li><strong>功能开关：</strong>首页「AI招呼语」旁的小开关默认开启；绿色为开启，白色为关闭。</li><li><strong>生成逻辑：</strong>读取岗位要求、薪资、城市、公司信息、本人简历、个人信息和输出提示词，生成一条针对性开场消息，不编造简历里不存在的信息。</li><li><strong>送达校验：</strong>发送后等待聊天回执确认；未确认会自动重试或补发，并避免重复发送同一内容。</li><li><strong>诊断：</strong>如出现「招呼语失败」，点「AI 状态分析」右上角「招呼语诊断」查看生成失败、发送失败、网络、回执或账号限制等具体原因。</li><li><strong>统计口径：</strong>只有确认送达的招呼语才计入已发送和每日 150 次额度。</li></ul><h3>六、AI 过滤</h3><ul><li><strong>功能开关：</strong>首页「AI过滤」旁的小开关默认开启；关闭后不再调用 AI 打分，仅按基础筛选投递。</li><li><strong>评分阈值：</strong>AI 会输出匹配分和不匹配原因；低于阈值则标记为已过滤，不再发起沟通。</li><li><strong>测试项目：</strong>在 AI 过滤面板中粘贴或选择岗位内容进行测试，可立即看到评分、结论和理由，便于调整阈值。</li><li><strong>基础条件：</strong>城市、月薪、日薪、学历、公司规模、行业等条件仍会先执行，减少不必要的 AI 请求。</li></ul><h3>七、AI 坐席</h3><ul><li><strong>默认状态：</strong>AI 坐席默认关闭；开启后作为求职者分身自动回复新消息。</li><li><strong>只回复新消息：</strong>刚开启、刷新或上线时同步下来的历史消息不会自动回复，只处理开启后收到的新消息。</li><li><strong>上下文记忆：</strong>本地保留与每位 HR 的对话记忆，回复会承接上文，不重新自我介绍、不重复发送相似内容。</li><li><strong>回复速度：</strong>自定义数值和单位；同时作为同一 HR 两次回复的最小间隔。HR 连发多条时会先合并再回一次。</li><li><strong>手动接管：</strong>检测到手机端同步或电脑端本人手动回复时，会自动关闭 AI 坐席，避免与本人抢答。</li><li><strong>一直开启：</strong>在「AI 坐席」旁打开「一直开启」，刷新页面会自动恢复坐席；手动回复或高意向触发自动关闭时也会保持在线。关闭普通坐席开关会同步退出该模式。</li><li><strong>通知：</strong>支持每轮交流通知、高意向通知、高意向自动停止坐席；高意向按轮数或关键词判定。</li><li><strong>聊天页按钮：</strong>BOSS 聊天页会多出「重启当前会话AI座席」按钮，点一下即可让座席重新接管当前 HR 会话。</li><li><strong>批量发送消息：</strong>同一页的「批量发送消息」可给多位 HR 群发同一条内容：点按钮后勾选联系人、输入内容再发送；点「取消」不会发出任何消息。</li></ul><h3>八、AI 状态分析</h3><ul><li><strong>卡片含义：</strong>灰色=等待中，紫色=分析中，绿色=投递成功，橙色=已过滤，红色=未知报错。</li><li><strong>动画看板：</strong>卡片采用扇形叠放布局，自动跟随最新任务；悬停可查看岗位处理详情。</li><li><strong>滚轮操作：</strong>在卡片条上滚动鼠标滚轮可左右移动；无任何操作 20 秒后自动回到默认跟随效果。</li><li><strong>跳转详情：</strong>点击卡片可打开对应岗位详情页；失败卡片可查看最近错误信息。</li><li><strong>诊断入口：</strong>右上角「招呼语诊断」用于排查招呼语未发送、未送达、重复发送等问题。</li></ul><h3>九、投递统计</h3><ul><li><strong>周期选项卡：</strong>支持「今日 / 本周 / 本月」切换，默认显示今日。</li><li><strong>核心指标：</strong>投递次数、公司数量（去重）、相同公司概率、HR 活跃度、成功率、过滤率和 AI 评分均值。</li><li><strong>趋势与排行：</strong>查看近 7 / 近 30 天投递趋势、公司投递 TOP5、最近 50 条投递明细。</li><li><strong>自动刷新：</strong>数据本地保存并定时刷新，也可点「刷新数据」立即更新；成功投递最多保留 5000 条，结果日志最多 3000 条。</li></ul><h3>十、常见问题</h3><ul><li><strong>AI 无法连接：</strong>先点「测试连接」。408 或 Failed to fetch 通常表示网关不可达、接口超时或跨域被拦截；确认服务已启动、地址可访问，并在脚本授权中允许目标域名。</li><li><strong>模型读取为空：</strong>确认 KEY 有效、BASE URL 指向模型列表接口或兼容网关；部分网关只支持固定模型名，此时可直接手动填写。</li><li><strong>招呼语失败：</strong>打开「招呼语诊断」，区分生成失败与发送失败；生成失败多为 AI 配置问题，发送失败多为网络、回执、好友关系或账号限制。</li><li><strong>简历识别为空：</strong>换清晰图片或文本版 PDF/Word；图片和扫描件需配置可用的视觉模型；识别后请检查个人信息是否完整。</li><li><strong>界面不显示：</strong>确认脚本已启用并运行在 BOSS 页面；刷新页面或重新进入求职页；本助手会接管主界面，停用脚本可恢复 BOSS 原生界面。</li><li><strong>按钮无效：</strong>先检查是否弹出未保存的配置或错误提示；如开关状态与显示不一致，重新进入 AI助手 页或刷新页面后再操作。</li></ul><h3>十一、浏览器扩展版（可选）</h3><ul><li><strong>一份代码两种用法：</strong>同一套功能既可作为油猴脚本使用，也可作为浏览器扩展安装，两种方式功能一致。</li><li><strong>网络更通畅：</strong>扩展版的请求由扩展后台发出，不受 https 页面与 http 接口之间的混合内容限制，自建网关 / 中转站都能直连。</li><li><strong>安装方式：</strong>Edge / Chrome 打开「管理扩展」→ 打开「开发者模式」→「加载解压缩的扩展」→ 选择 <code>AI智能投递助手-浏览器扩展</code> 目录；压缩包 <code>AI智能投递助手-浏览器扩展.zip</code> 解压后即是该目录。</li><li><strong>存储说明：</strong>扩展版的配置保存在扩展自己的存储里，与油猴版互不干扰；两边的 API Key、模型库等需各自填一次。</li></ul><hr><p>提示：所有配置和记录均保存在本地浏览器；清除浏览器数据会同时清除这些配置与记录。</p>', 35);
       const _hoisted_25 = [
         _hoisted_2$3
       ];
@@ -44298,6 +44482,16 @@ const _sfc_main$8 = /* @__PURE__ */ defineComponent({
           })();
           const userStore = UserStore();
           const pushResultCounter = pushResultCount();
+          const _jhSeatUiOnNative = () => {
+            try {
+              const w = (typeof Tools !== "undefined" && Tools && Tools.window) ? Tools.window : window;
+              if (w && typeof w.__JH_SEAT_STATUS_READ__ === "function") {
+                const r = w.__JH_SEAT_STATUS_READ__(null);
+                if (r !== null && r !== void 0) return !!r;
+              }
+            } catch (e) {}
+            try { return !!Number((unref(userStore).user || {}).aiSeatStatus); } catch (e) { return false; }
+          };
           return (_ctx, _cache) => {
             const _component_el_menu_item = ElMenuItem;
             const _component_el_menu = ElMenu;
@@ -44319,8 +44513,8 @@ const _sfc_main$8 = /* @__PURE__ */ defineComponent({
                     }, toDisplayString(versionText), 1)) : createCommentVNode("", true),
                     createElementVNode("b", _panel_sub, " · 让 AI 帮您找工作"),
                     createElementVNode("span", _panel_status, [
-                      createVNode(unref(userStore).user.aiSeatStatus ? _checkIcon : _closeIcon, { class: "ai-job-panel-dot " + (unref(userStore).user.aiSeatStatus ? "is-green" : "is-off") }),
-                      createTextVNode(toDisplayString(unref(userStore).user.aiSeatStatus ? "AI坐席已开启" : "AI坐席已关闭"), 1)
+                      createVNode(_jhSeatUiOnNative() ? _checkIcon : _closeIcon, { class: "ai-job-panel-dot " + (_jhSeatUiOnNative() ? "is-green" : "is-off") }),
+                      createTextVNode(toDisplayString(_jhSeatUiOnNative() ? "AI坐席已开启" : "AI坐席已关闭"), 1)
                     ])
                   ]),
                   createElementVNode("div", _panel_stats, [

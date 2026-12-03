@@ -181,7 +181,7 @@
     }).then(function () {
       return injectScript(BODY_URL, "body");
     }).then(function () {
-      try { console.info("[AI智能投递助手] 扩展版已注入 · v26.10.4"); } catch (e) {}
+      try { console.info("[AI智能投递助手] 扩展版已注入 · v26.12.1"); } catch (e) {}
     });
   }
 
